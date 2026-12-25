@@ -118,7 +118,7 @@ jobs:
   setup:
     if: inputs.stage == 'render_full_movie'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 30
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
 
@@ -212,7 +212,7 @@ jobs:
           sudo mv "/tmp/blender-${BLENDER_VER}-linux-x64" /opt/blender
           sudo ln -sf /opt/blender/blender /usr/local/bin/blender
 
-      - name: Render chunk (${{ matrix.chunk.id }}: ${{ matrix.chunk.start }}-${{ matrix.chunk.end }})
+      - name: "Render chunk (${{ matrix.chunk.id }} - ${{ matrix.chunk.start }} to ${{ matrix.chunk.end }})"
         run: |
           mkdir -p project/builds project/renders/frames /tmp/chunks
           blender -b -P snx-style/scripts/build_scene.py -- "${{ matrix.chunk.script }}" project/builds
