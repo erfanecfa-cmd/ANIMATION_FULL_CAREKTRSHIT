@@ -34,11 +34,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip rift_lore_6pm_undo_project.zip
+      - name: Unzip project & assets
         run: |
           if [ -f "rift_lore_6pm_undo_project.zip" ]; then
             unzip -o rift_lore_6pm_undo_project.zip -d .
           fi
+          for z in assets/*.zip; do
+            [ -f "$z" ] && unzip -o "$z" -d assets/
+          done
 
       - name: Install FFmpeg, Python libs & GL deps
         run: |
@@ -125,11 +128,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project
+      - name: Unzip project & assets
         run: |
           if [ -f "rift_lore_6pm_undo_project.zip" ]; then
             unzip -o rift_lore_6pm_undo_project.zip -d .
           fi
+          for z in assets/*.zip; do
+            [ -f "$z" ] && unzip -o "$z" -d assets/
+          done
 
       - name: Ensure timeline_words.json exists
         run: |
@@ -188,11 +194,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project
+      - name: Unzip project & assets
         run: |
           if [ -f "rift_lore_6pm_undo_project.zip" ]; then
             unzip -o rift_lore_6pm_undo_project.zip -d .
           fi
+          for z in assets/*.zip; do
+            [ -f "$z" ] && unzip -o "$z" -d assets/
+          done
 
       - name: Download timeline_words.json
         uses: actions/download-artifact@v4
@@ -239,11 +248,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project (to get narration.mp3)
+      - name: Unzip project & assets
         run: |
           if [ -f "rift_lore_6pm_undo_project.zip" ]; then
             unzip -o rift_lore_6pm_undo_project.zip -d .
           fi
+          for z in assets/*.zip; do
+            [ -f "$z" ] && unzip -o "$z" -d assets/
+          done
 
       - name: Install FFmpeg
         run: |
