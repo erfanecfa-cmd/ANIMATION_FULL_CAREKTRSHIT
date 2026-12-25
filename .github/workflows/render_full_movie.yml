@@ -1,0 +1,274 @@
+name: Rift Lore - The 6 PM Undo (Blender 4.5 LTS, 60fps)
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Choose stage to run"
+        required: true
+        type: choice
+        default: char_sheets
+        options:
+          - check
+          - transcribe
+          - char_sheets
+          - thumbnail
+          - preview
+          - bugcheck
+          - render_full_movie
+      chunk_size:
+        description: "Frames per chunk for full movie (36 => 197 chunks, 60 fps untouched)"
+        required: false
+        default: "36"
+
+jobs:
+  # Single-job stages: check | transcribe | char_sheets | thumbnail | preview | bugcheck
+  helper:
+    if: inputs.stage != 'render_full_movie'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      SNX_CONFIG: ${{ github.workspace }}/snx_config.json
+      BLENDER_VER: "4.5.0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip rift_lore_6pm_undo_project.zip
+        run: |
+          if [ -f "rift_lore_6pm_undo_project.zip" ]; then
+            unzip -o rift_lore_6pm_undo_project.zip -d .
+          fi
+
+      - name: Install FFmpeg, Python libs & GL deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg curl xz-utils unzip libgl1 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6
+          python3 -m pip install --upgrade pip pillow numpy
+
+      - name: Install Blender 4.5.0 LTS headless
+        if: inputs.stage != 'transcribe'
+        run: |
+          (curl -fsSL "https://download.blender.org/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz || \
+           curl -fsSL "https://mirrors.ocf.berkeley.edu/blender/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz)
+          tar -xf /tmp/blender.tar.xz -C /tmp
+          sudo mv "/tmp/blender-${BLENDER_VER}-linux-x64" /opt/blender
+          sudo ln -sf /opt/blender/blender /usr/local/bin/blender
+          blender --version
+
+      - name: Check setup & assets
+        if: inputs.stage == 'check'
+        run: python3 snx-style/scripts/setup_check.py "${SNX_CONFIG}"
+
+      - name: Transcribe narration.mp3 -> timeline_words.json
+        if: inputs.stage == 'transcribe'
+        run: |
+          python3 -m pip install faster-whisper
+          python3 make_timeline_words.py --audio narration.mp3 --model base --out timeline_words.json
+          head -n 30 timeline_words.json
+
+      - name: Render 4 Character Sheets + 2x2 Grid
+        if: inputs.stage == 'char_sheets'
+        run: |
+          mkdir -p project/renders/char_sheets
+          blender -b -P scenes/render_character_sheets.py -- project/renders/char_sheets
+          ls -lh project/renders/char_sheets/
+
+      - name: Render 1080x1920 Thumbnail
+        if: inputs.stage == 'thumbnail'
+        run: |
+          mkdir -p project/renders/thumbnail
+          blender -b -P scenes/render_thumbnail.py -- project/renders/thumbnail
+          ls -lh project/renders/thumbnail/
+
+      - name: Build Scenes & Render 50% Preview Stills
+        if: inputs.stage == 'preview'
+        run: |
+          mkdir -p project/builds project/renders/preview_town project/renders/preview_kitchen
+          blender -b -P snx-style/scripts/build_scene.py -- scenes/scene_town_undo.py project/builds
+          blender -b -P snx-style/scripts/build_scene.py -- scenes/scene_kitchen_undo.py project/builds
+          blender -b project/builds/scene_town_undo.blend -P snx-style/scripts/render_frames.py -- 1 2730 120 preview_town preview 50
+          blender -b project/builds/scene_kitchen_undo.blend -P snx-style/scripts/render_frames.py -- 2731 7058 120 preview_kitchen preview 50
+
+      - name: Camera QA & 3D Intersection Check
+        if: inputs.stage == 'bugcheck'
+        run: |
+          mkdir -p project/builds project/checks
+          blender -b -P snx-style/scripts/build_scene.py -- scenes/scene_town_undo.py project/builds
+          blender -b -P snx-style/scripts/build_scene.py -- scenes/scene_kitchen_undo.py project/builds
+          blender -b project/builds/scene_town_undo.blend -P snx-style-camera-movement/scripts/mod_camqa.py -- project/checks/camqa_town.md 1 2730
+          blender -b project/builds/scene_kitchen_undo.blend -P snx-style-camera-movement/scripts/mod_camqa.py -- project/checks/camqa_kitchen.md 2731 7058
+          blender -b -P snx-style-3d-bugs-check/scripts/check_intersect.py -- project/builds/scene_town_undo.blend 6 project/checks/intersect_town.json
+          blender -b -P snx-style-3d-bugs-check/scripts/check_intersect.py -- project/builds/scene_kitchen_undo.blend 6 project/checks/intersect_kitchen.json
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rift-lore-${{ inputs.stage }}-${{ github.run_id }}
+          path: |
+            timeline_words.json
+            project/builds/
+            project/checks/
+            project/renders/
+          retention-days: 14
+
+  # Full 60 fps movie setup: auto-generates timeline_words.json + 197 safe chunks
+  setup:
+    if: inputs.stage == 'render_full_movie'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          if [ -f "rift_lore_6pm_undo_project.zip" ]; then
+            unzip -o rift_lore_6pm_undo_project.zip -d .
+          fi
+
+      - name: Ensure timeline_words.json exists
+        run: |
+          if [ ! -f "timeline_words.json" ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+            python3 -m pip install --upgrade pip faster-whisper
+            python3 make_timeline_words.py --audio narration.mp3 --model base --out timeline_words.json
+          fi
+
+      - name: Upload timeline_words.json
+        uses: actions/upload-artifact@v4
+        with:
+          name: timeline-words
+          path: timeline_words.json
+          retention-days: 7
+
+      - name: Build 60 fps chunk matrix (under 256 jobs)
+        id: gen
+        env:
+          CHUNK_SIZE: ${{ inputs.chunk_size }}
+        run: |
+          python3 - << 'EOF'
+          import json, os
+          chunk_size = int(os.environ.get("CHUNK_SIZE", "36"))
+          scenes = [
+              ("town", "scenes/scene_town_undo.py", "scene_town_undo.blend", 1, 2730),
+              ("kitch", "scenes/scene_kitchen_undo.py", "scene_kitchen_undo.blend", 2731, 7058),
+          ]
+          chunks = []
+          idx = 1
+          for tag, script, blend, f_start, f_end in scenes:
+              s = f_start
+              while s <= f_end:
+                  e = min(s + chunk_size - 1, f_end)
+                  chunks.append({"id": f"{idx:03d}", "tag": tag, "script": script, "blend": blend, "start": s, "end": e})
+                  idx += 1
+                  s = e + 1
+          assert len(chunks) <= 256, f"Too many chunks ({len(chunks)} > 256)"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"matrix={json.dumps({'chunk': chunks})}\n")
+          print(f"Generated {len(chunks)} chunks (60 fps untouched, 7058 total frames).")
+          EOF
+
+  # Parallel render: max 20 concurrent, 6h cap per chunk, full final16nb quality
+  render_chunk:
+    needs: setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
+    env:
+      SNX_CONFIG: ${{ github.workspace }}/snx_config.json
+      BLENDER_VER: "4.5.0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          if [ -f "rift_lore_6pm_undo_project.zip" ]; then
+            unzip -o rift_lore_6pm_undo_project.zip -d .
+          fi
+
+      - name: Download timeline_words.json
+        uses: actions/download-artifact@v4
+        with:
+          name: timeline-words
+          path: .
+
+      - name: Install system deps & Blender 4.5.0 LTS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg curl xz-utils unzip libgl1 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6
+          python3 -m pip install --upgrade pip pillow numpy
+          (curl -fsSL "https://download.blender.org/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz || \
+           curl -fsSL "https://mirrors.ocf.berkeley.edu/blender/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz)
+          tar -xf /tmp/blender.tar.xz -C /tmp
+          sudo mv "/tmp/blender-${BLENDER_VER}-linux-x64" /opt/blender
+          sudo ln -sf /opt/blender/blender /usr/local/bin/blender
+
+      - name: Render chunk (${{ matrix.chunk.id }}: ${{ matrix.chunk.start }}-${{ matrix.chunk.end }})
+        run: |
+          mkdir -p project/builds project/renders/frames /tmp/chunks
+          blender -b -P snx-style/scripts/build_scene.py -- "${{ matrix.chunk.script }}" project/builds
+          blender -b "project/builds/${{ matrix.chunk.blend }}" -P snx-style/scripts/render_frames.py -- \
+            "${{ matrix.chunk.start }}" "${{ matrix.chunk.end }}" 1 frames final16nb 100
+          python3 snx-style/scripts/assemble_seg.py \
+            "/tmp/chunks/chunk_${{ matrix.chunk.id }}.mp4" \
+            "${{ matrix.chunk.start }}" "${{ matrix.chunk.end }}" \
+            timeline_words.json project/renders/frames
+
+      - name: Upload chunk MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.chunk.id }}
+          path: /tmp/chunks/chunk_${{ matrix.chunk.id }}.mp4
+          retention-days: 7
+
+  # Stitch all 197 chunks + ElevenLabs narration.mp3 into final 60 fps master MP4
+  stitch_and_audio:
+    needs: render_chunk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project (to get narration.mp3)
+        run: |
+          if [ -f "rift_lore_6pm_undo_project.zip" ]; then
+            unzip -o rift_lore_6pm_undo_project.zip -d .
+          fi
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg unzip
+
+      - name: Download all chunk MP4s
+        uses: actions/download-artifact@v4
+        with:
+          pattern: chunk-*
+          path: /tmp/all_chunks
+          merge-multiple: true
+
+      - name: Concat chunks & add narration.mp3 (AAC 192k)
+        run: |
+          ls -1 /tmp/all_chunks/chunk_*.mp4 | sort | sed "s/^/file '/;s/$/'/" > /tmp/concat.txt
+          mkdir -p project/renders
+          ffmpeg -y -loglevel error -f concat -safe 0 -i /tmp/concat.txt -c copy /tmp/raw_60fps_captioned.mp4
+          ffmpeg -y -loglevel error -i /tmp/raw_60fps_captioned.mp4 -i narration.mp3 \
+            -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -af apad -shortest -movflags +faststart \
+            project/renders/rift_lore_6pm_undo_60fps_master.mp4
+          ls -lh project/renders/rift_lore_6pm_undo_60fps_master.mp4
+
+      - name: Upload final 60 fps master video
+        uses: actions/upload-artifact@v4
+        with:
+          name: rift-lore-6pm-undo-final-60fps
+          path: project/renders/rift_lore_6pm_undo_60fps_master.mp4
+          retention-days: 14
