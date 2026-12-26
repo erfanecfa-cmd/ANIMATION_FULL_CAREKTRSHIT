@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project & assets
+      - name: Unzip rift_lore_6pm_undo_project.zip
         run: |
           if [ -f "rift_lore_6pm_undo_project.zip" ]; then
             unzip -o rift_lore_6pm_undo_project.zip -d .
@@ -59,6 +59,35 @@ jobs:
           sudo mv "/tmp/blender-${BLENDER_VER}-linux-x64" /opt/blender
           sudo ln -sf /opt/blender/blender /usr/local/bin/blender
           blender --version
+
+      - name: "Download CC0 PBR textures (ambientCG) & HDRI (Poly Haven)"
+        if: inputs.stage == 'preview' || inputs.stage == 'bugcheck' || inputs.stage == 'char_sheets' || inputs.stage == 'thumbnail' || inputs.stage == 'render_full_movie'
+        run: |
+          mkdir -p assets/textures assets/hdri /tmp/cc0
+          for ID in Fabric004 WoodFloor041 Wallpaper001A PaintedPlaster017 Bricks075A Asphalt015 PavingStones138; do
+            if [ ! -d "assets/textures/${ID}" ]; then
+              echo "Fetching ambientCG ${ID} (2K-JPG)..."
+              if curl -fsSL --retry 2 --max-time 60 "https://ambientcg.com/get?file=${ID}_2K-JPG.zip" -o "/tmp/cc0/${ID}.zip"; then
+                mkdir -p "assets/textures/${ID}"
+                unzip -o -q "/tmp/cc0/${ID}.zip" -d "assets/textures/${ID}" || true
+                rm -f "/tmp/cc0/${ID}.zip"
+              else
+                echo "WARN: skipped ${ID}"
+              fi
+            fi
+          done
+          # Optional real outdoor golden-hour HDRI from Poly Haven (CC0)
+          HDRI_JSON="$(curl -fsSL --retry 2 --max-time 30 -A "RiftLore-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "https://api.polyhaven.com/files/kloofendal_48d_partly_cloudy_puresky" || true)"
+          if [ -n "$HDRI_JSON" ]; then
+            HDRI_URL="$(echo "$HDRI_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hdri',{}).get('2k',{}).get('hdr',{}).get('url',''))" 2>/dev/null || true)"
+            if [ -n "$HDRI_URL" ]; then
+              echo "Fetching Poly Haven HDRI..."
+              curl -fsSL --retry 2 --max-time 60 -A "RiftLore-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "$HDRI_URL" -o "assets/hdri/sky_2k.hdr" || true
+            fi
+          fi
+          rm -rf /tmp/cc0
+          echo "CC0 assets summary:"
+          ls -la assets/textures/ assets/hdri/ || true
 
       - name: Check setup & assets
         if: inputs.stage == 'check'
@@ -128,7 +157,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project & assets
+      - name: Unzip project
         run: |
           if [ -f "rift_lore_6pm_undo_project.zip" ]; then
             unzip -o rift_lore_6pm_undo_project.zip -d .
@@ -194,7 +223,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project & assets
+      - name: Unzip project
         run: |
           if [ -f "rift_lore_6pm_undo_project.zip" ]; then
             unzip -o rift_lore_6pm_undo_project.zip -d .
@@ -220,6 +249,34 @@ jobs:
           tar -xf /tmp/blender.tar.xz -C /tmp
           sudo mv "/tmp/blender-${BLENDER_VER}-linux-x64" /opt/blender
           sudo ln -sf /opt/blender/blender /usr/local/bin/blender
+
+      - name: "Download CC0 PBR textures (ambientCG) & HDRI (Poly Haven)"
+        run: |
+          mkdir -p assets/textures assets/hdri /tmp/cc0
+          for ID in Fabric004 WoodFloor041 Wallpaper001A PaintedPlaster017 Bricks075A Asphalt015 PavingStones138; do
+            if [ ! -d "assets/textures/${ID}" ]; then
+              echo "Fetching ambientCG ${ID} (2K-JPG)..."
+              if curl -fsSL --retry 2 --max-time 60 "https://ambientcg.com/get?file=${ID}_2K-JPG.zip" -o "/tmp/cc0/${ID}.zip"; then
+                mkdir -p "assets/textures/${ID}"
+                unzip -o -q "/tmp/cc0/${ID}.zip" -d "assets/textures/${ID}" || true
+                rm -f "/tmp/cc0/${ID}.zip"
+              else
+                echo "WARN: skipped ${ID}"
+              fi
+            fi
+          done
+          # Optional real outdoor golden-hour HDRI from Poly Haven (CC0)
+          HDRI_JSON="$(curl -fsSL --retry 2 --max-time 30 -A "RiftLore-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "https://api.polyhaven.com/files/kloofendal_48d_partly_cloudy_puresky" || true)"
+          if [ -n "$HDRI_JSON" ]; then
+            HDRI_URL="$(echo "$HDRI_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hdri',{}).get('2k',{}).get('hdr',{}).get('url',''))" 2>/dev/null || true)"
+            if [ -n "$HDRI_URL" ]; then
+              echo "Fetching Poly Haven HDRI..."
+              curl -fsSL --retry 2 --max-time 60 -A "RiftLore-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "$HDRI_URL" -o "assets/hdri/sky_2k.hdr" || true
+            fi
+          fi
+          rm -rf /tmp/cc0
+          echo "CC0 assets summary:"
+          ls -la assets/textures/ assets/hdri/ || true
 
       - name: "Render chunk (${{ matrix.chunk.id }} - ${{ matrix.chunk.start }} to ${{ matrix.chunk.end }})"
         run: |
@@ -248,7 +305,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip project & assets
+      - name: Unzip project (to get narration.mp3)
         run: |
           if [ -f "rift_lore_6pm_undo_project.zip" ]; then
             unzip -o rift_lore_6pm_undo_project.zip -d .
