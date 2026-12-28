@@ -7,7 +7,7 @@ on:
         description: "Choose stage to run"
         required: true
         type: choice
-        default: char_sheets
+        default: preview
         options:
           - check
           - transcribe
@@ -61,32 +61,29 @@ jobs:
           blender --version
 
       - name: "Download CC0 PBR textures (ambientCG) & HDRI (Poly Haven)"
-        if: inputs.stage == 'preview' || inputs.stage == 'bugcheck' || inputs.stage == 'char_sheets' || inputs.stage == 'thumbnail' || inputs.stage == 'render_full_movie'
+        if: inputs.stage == 'preview' || inputs.stage == 'bugcheck' || inputs.stage == 'char_sheets' || inputs.stage == 'thumbnail'
         run: |
           mkdir -p assets/textures assets/hdri /tmp/cc0
           for ID in Fabric004 WoodFloor041 Wallpaper001A PaintedPlaster017 Bricks075A Asphalt015 PavingStones138; do
-            if [ ! -d "assets/textures/${ID}" ]; then
+            if [ ! -d "assets/textures/${ID}" ] || ! ls "assets/textures/${ID}/"*Color*.jpg >/dev/null 2>&1; then
               echo "Fetching ambientCG ${ID} (2K-JPG)..."
-              if curl -fsSL --retry 2 --max-time 60 "https://ambientcg.com/get?file=${ID}_2K-JPG.zip" -o "/tmp/cc0/${ID}.zip"; then
-                mkdir -p "assets/textures/${ID}"
-                unzip -o -q "/tmp/cc0/${ID}.zip" -d "assets/textures/${ID}" || true
-                rm -f "/tmp/cc0/${ID}.zip"
-              else
-                echo "WARN: skipped ${ID}"
-              fi
+              curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --max-time 90 \
+                "https://ambientcg.com/get?file=${ID}_2K-JPG.zip" -o "/tmp/cc0/${ID}.zip"
+              mkdir -p "assets/textures/${ID}"
+              unzip -o -q "/tmp/cc0/${ID}.zip" -d "assets/textures/${ID}"
+              rm -f "/tmp/cc0/${ID}.zip"
             fi
+            ls "assets/textures/${ID}/"*Color*.jpg >/dev/null
           done
-          # Optional real outdoor golden-hour HDRI from Poly Haven (CC0)
-          HDRI_JSON="$(curl -fsSL --retry 2 --max-time 30 -A "RiftLore-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "https://api.polyhaven.com/files/kloofendal_48d_partly_cloudy_puresky" || true)"
+          HDRI_JSON="$(curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors --max-time 30 -A "ColeSpins-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "https://api.polyhaven.com/files/kloofendal_48d_partly_cloudy_puresky" || true)"
           if [ -n "$HDRI_JSON" ]; then
             HDRI_URL="$(echo "$HDRI_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hdri',{}).get('2k',{}).get('hdr',{}).get('url',''))" 2>/dev/null || true)"
             if [ -n "$HDRI_URL" ]; then
               echo "Fetching Poly Haven HDRI..."
-              curl -fsSL --retry 2 --max-time 60 -A "RiftLore-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "$HDRI_URL" -o "assets/hdri/sky_2k.hdr" || true
+              curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors --max-time 60 -A "ColeSpins-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "$HDRI_URL" -o "assets/hdri/sky_2k.hdr" || true
             fi
           fi
           rm -rf /tmp/cc0
-          echo "CC0 assets summary:"
           ls -la assets/textures/ assets/hdri/ || true
 
       - name: Check setup & assets
@@ -146,7 +143,7 @@ jobs:
             project/renders/
           retention-days: 14
 
-  # Full 60 fps movie setup: auto-generates timeline_words.json + 197 safe chunks
+  # Full 60 fps movie setup: downloads ALL CC0 textures ONCE + builds clean timeline_words.json + 197 chunks
   setup:
     if: inputs.stage == 'render_full_movie'
     runs-on: ubuntu-24.04
@@ -166,7 +163,43 @@ jobs:
             [ -f "$z" ] && unzip -o "$z" -d assets/
           done
 
-      - name: Ensure timeline_words.json exists
+      - name: "Download ALL CC0 PBR textures & HDRI ONCE (shared to all 197 chunks)"
+        run: |
+          mkdir -p assets/textures assets/hdri /tmp/cc0
+          for ID in Fabric004 WoodFloor041 Wallpaper001A PaintedPlaster017 Bricks075A Asphalt015 PavingStones138; do
+            if [ ! -d "assets/textures/${ID}" ] || ! ls "assets/textures/${ID}/"*Color*.jpg >/dev/null 2>&1; then
+              echo "Fetching ambientCG ${ID} (2K-JPG)..."
+              curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --max-time 90 \
+                "https://ambientcg.com/get?file=${ID}_2K-JPG.zip" -o "/tmp/cc0/${ID}.zip"
+              mkdir -p "assets/textures/${ID}"
+              unzip -o -q "/tmp/cc0/${ID}.zip" -d "assets/textures/${ID}"
+              rm -f "/tmp/cc0/${ID}.zip"
+            fi
+            # Hard-fail if a required Color map is missing so zero chunks drop textures!
+            ls "assets/textures/${ID}/"*Color*.jpg >/dev/null
+            echo "VERIFIED ${ID}"
+          done
+          HDRI_JSON="$(curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors --max-time 30 -A "ColeSpins-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "https://api.polyhaven.com/files/kloofendal_48d_partly_cloudy_puresky" || true)"
+          if [ -n "$HDRI_JSON" ]; then
+            HDRI_URL="$(echo "$HDRI_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hdri',{}).get('2k',{}).get('hdr',{}).get('url',''))" 2>/dev/null || true)"
+            if [ -n "$HDRI_URL" ]; then
+              echo "Fetching Poly Haven HDRI..."
+              curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors --max-time 60 -A "ColeSpins-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "$HDRI_URL" -o "assets/hdri/sky_2k.hdr" || true
+            fi
+          fi
+          rm -rf /tmp/cc0
+          du -sh assets/textures assets/hdri || true
+
+      - name: Upload shared CC0 textures & HDRI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc0-assets
+          path: |
+            assets/textures
+            assets/hdri
+          retention-days: 7
+
+      - name: Ensure clean timeline_words.json exists (merged time/abbr tokens)
         run: |
           if [ ! -f "timeline_words.json" ]; then
             sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
@@ -208,7 +241,7 @@ jobs:
           print(f"Generated {len(chunks)} chunks (60 fps untouched, 7058 total frames).")
           EOF
 
-  # Parallel render: max 20 concurrent, 6h cap per chunk, full final16nb quality
+  # Parallel render: max 20 concurrent, 6h cap per chunk, full final16nb quality, 100% IDENTICAL textures
   render_chunk:
     needs: setup
     runs-on: ubuntu-24.04
@@ -238,6 +271,19 @@ jobs:
           name: timeline-words
           path: .
 
+      - name: Download shared CC0 textures & HDRI (zero ambientCG rate-limits!)
+        uses: actions/download-artifact@v4
+        with:
+          name: cc0-assets
+          path: assets
+
+      - name: Verify all 7 CC0 texture folders are present
+        run: |
+          for ID in Fabric004 WoodFloor041 Wallpaper001A PaintedPlaster017 Bricks075A Asphalt015 PavingStones138; do
+            ls "assets/textures/${ID}/"*Color*.jpg >/dev/null
+          done
+          echo "All 7 CC0 texture folders verified on this runner!"
+
       - name: Install system deps & Blender 4.5.0 LTS
         run: |
           sudo apt-get update
@@ -249,34 +295,6 @@ jobs:
           tar -xf /tmp/blender.tar.xz -C /tmp
           sudo mv "/tmp/blender-${BLENDER_VER}-linux-x64" /opt/blender
           sudo ln -sf /opt/blender/blender /usr/local/bin/blender
-
-      - name: "Download CC0 PBR textures (ambientCG) & HDRI (Poly Haven)"
-        run: |
-          mkdir -p assets/textures assets/hdri /tmp/cc0
-          for ID in Fabric004 WoodFloor041 Wallpaper001A PaintedPlaster017 Bricks075A Asphalt015 PavingStones138; do
-            if [ ! -d "assets/textures/${ID}" ]; then
-              echo "Fetching ambientCG ${ID} (2K-JPG)..."
-              if curl -fsSL --retry 2 --max-time 60 "https://ambientcg.com/get?file=${ID}_2K-JPG.zip" -o "/tmp/cc0/${ID}.zip"; then
-                mkdir -p "assets/textures/${ID}"
-                unzip -o -q "/tmp/cc0/${ID}.zip" -d "assets/textures/${ID}" || true
-                rm -f "/tmp/cc0/${ID}.zip"
-              else
-                echo "WARN: skipped ${ID}"
-              fi
-            fi
-          done
-          # Optional real outdoor golden-hour HDRI from Poly Haven (CC0)
-          HDRI_JSON="$(curl -fsSL --retry 2 --max-time 30 -A "RiftLore-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "https://api.polyhaven.com/files/kloofendal_48d_partly_cloudy_puresky" || true)"
-          if [ -n "$HDRI_JSON" ]; then
-            HDRI_URL="$(echo "$HDRI_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hdri',{}).get('2k',{}).get('hdr',{}).get('url',''))" 2>/dev/null || true)"
-            if [ -n "$HDRI_URL" ]; then
-              echo "Fetching Poly Haven HDRI..."
-              curl -fsSL --retry 2 --max-time 60 -A "RiftLore-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "$HDRI_URL" -o "assets/hdri/sky_2k.hdr" || true
-            fi
-          fi
-          rm -rf /tmp/cc0
-          echo "CC0 assets summary:"
-          ls -la assets/textures/ assets/hdri/ || true
 
       - name: "Render chunk (${{ matrix.chunk.id }} - ${{ matrix.chunk.start }} to ${{ matrix.chunk.end }})"
         run: |
