@@ -14,6 +14,7 @@ on:
           - char_sheets
           - thumbnail
           - preview
+          - test_10s
           - bugcheck
           - render_full_movie
       chunk_size:
@@ -24,7 +25,7 @@ on:
 jobs:
   # Single-job stages: check | transcribe | char_sheets | thumbnail | preview | bugcheck
   helper:
-    if: inputs.stage != 'render_full_movie'
+    if: inputs.stage != 'render_full_movie' && inputs.stage != 'test_10s'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -349,7 +350,7 @@ jobs:
           mkdir -p project/renders
           ffmpeg -y -loglevel error -f concat -safe 0 -i /tmp/concat.txt -c copy /tmp/raw_60fps_captioned.mp4
           ffmpeg -y -loglevel error -i /tmp/raw_60fps_captioned.mp4 -i narration.mp3 \
-            -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -af apad -shortest -movflags +faststart \
+            -map 0:v -map 1:a -c:v copy -c:a aac -b:a 192k -ar 48000 -af "loudnorm=I=-15:TP=-1.5:LRA=11,apad" -shortest -movflags +faststart \
             project/renders/rift_lore_6pm_undo_60fps_master.mp4
           ls -lh project/renders/rift_lore_6pm_undo_60fps_master.mp4
 
@@ -358,4 +359,144 @@ jobs:
         with:
           name: rift-lore-6pm-undo-final-60fps
           path: project/renders/rift_lore_6pm_undo_60fps_master.mp4
+          retention-days: 14
+
+  # 10-second animated highlight reel test (4 parallel clips = 600 frames @ 60 fps = 10.0s)
+  test_10s_setup:
+    if: inputs.stage == 'test_10s'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          if [ -f "rift_lore_6pm_undo_project.zip" ]; then
+            unzip -o rift_lore_6pm_undo_project.zip -d .
+          fi
+          for z in assets/*.zip; do
+            [ -f "$z" ] && unzip -o "$z" -d assets/
+          done
+
+      - name: "Download ALL CC0 PBR textures & HDRI ONCE (shared to all 4 test clips)"
+        run: |
+          mkdir -p assets/textures assets/hdri /tmp/cc0
+          for ID in Fabric004 WoodFloor041 Wallpaper001A PaintedPlaster017 Bricks075A Asphalt015 PavingStones138; do
+            if [ ! -d "assets/textures/${ID}" ] || ! ls "assets/textures/${ID}/"*Color*.jpg >/dev/null 2>&1; then
+              echo "Fetching ambientCG ${ID} (2K-JPG)..."
+              curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --max-time 90                 "https://ambientcg.com/get?file=${ID}_2K-JPG.zip" -o "/tmp/cc0/${ID}.zip"
+              mkdir -p "assets/textures/${ID}"
+              unzip -o -q "/tmp/cc0/${ID}.zip" -d "assets/textures/${ID}"
+              rm -f "/tmp/cc0/${ID}.zip"
+            fi
+            ls "assets/textures/${ID}/"*Color*.jpg >/dev/null
+          done
+          HDRI_JSON="$(curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors --max-time 30 -A "ColeSpins-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "https://api.polyhaven.com/files/kloofendal_48d_partly_cloudy_puresky" || true)"
+          if [ -n "$HDRI_JSON" ]; then
+            HDRI_URL="$(echo "$HDRI_JSON" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('hdri',{}).get('2k',{}).get('hdr',{}).get('url',''))" 2>/dev/null || true)"
+            if [ -n "$HDRI_URL" ]; then
+              curl -fsSL --retry 4 --retry-delay 2 --retry-all-errors --max-time 60 -A "ColeSpins-Blender-Workflow/1.0 (ANIMATION_FULL_CAREKTRSHIT)" "$HDRI_URL" -o "assets/hdri/sky_2k.hdr" || true
+            fi
+          fi
+          rm -rf /tmp/cc0
+
+      - name: Upload shared CC0 textures & HDRI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cc0-assets-test10s
+          path: |
+            assets/textures
+            assets/hdri
+          retention-days: 3
+
+  test_10s_render:
+    needs: test_10s_setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        clip:
+          - { id: "01_hero_hair", script: "scenes/scene_town_undo.py", blend: "scene_town_undo.blend", start: 133, end: 252, t0: "2.20", t1: "4.20" }
+          - { id: "02_kid_crates", script: "scenes/scene_town_undo.py", blend: "scene_town_undo.blend", start: 457, end: 636, t0: "7.60", t1: "10.60" }
+          - { id: "03_neighbor_pot", script: "scenes/scene_town_undo.py", blend: "scene_town_undo.blend", start: 991, end: 1140, t0: "16.50", t1: "19.00" }
+          - { id: "04_kitchen_glasses", script: "scenes/scene_kitchen_undo.py", blend: "scene_kitchen_undo.blend", start: 3049, end: 3198, t0: "50.80", t1: "53.30" }
+    env:
+      SNX_CONFIG: ${{ github.workspace }}/snx_config.json
+      BLENDER_VER: "4.5.0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          if [ -f "rift_lore_6pm_undo_project.zip" ]; then
+            unzip -o rift_lore_6pm_undo_project.zip -d .
+          fi
+          for z in assets/*.zip; do
+            [ -f "$z" ] && unzip -o "$z" -d assets/
+          done
+
+      - name: Download shared CC0 textures & HDRI
+        uses: actions/download-artifact@v4
+        with:
+          name: cc0-assets-test10s
+          path: assets
+
+      - name: Install system deps & Blender 4.5.0 LTS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             ffmpeg curl xz-utils unzip libgl1 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6
+          python3 -m pip install --upgrade pip pillow numpy
+          (curl -fsSL "https://download.blender.org/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz ||            curl -fsSL "https://mirrors.ocf.berkeley.edu/blender/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz)
+          tar -xf /tmp/blender.tar.xz -C /tmp
+          sudo mv "/tmp/blender-${BLENDER_VER}-linux-x64" /opt/blender
+          sudo ln -sf /opt/blender/blender /usr/local/bin/blender
+
+      - name: "Render 10s test clip (${{ matrix.clip.id }})"
+        run: |
+          mkdir -p project/builds project/renders/frames /tmp/test_clips
+          blender -b -P snx-style/scripts/build_scene.py -- "${{ matrix.clip.script }}" project/builds
+          blender -b "project/builds/${{ matrix.clip.blend }}" -P snx-style/scripts/render_frames.py --             "${{ matrix.clip.start }}" "${{ matrix.clip.end }}" 1 frames preview 50
+          # Encode silent video clip at 60 fps + exact audio slice from narration.mp3
+          ffmpeg -y -loglevel error -framerate 60 -start_number "${{ matrix.clip.start }}"             -i "project/renders/frames/f_%04d.jpg"             -ss "${{ matrix.clip.t0 }}" -to "${{ matrix.clip.t1 }}" -i narration.mp3             -map 0:v -map 1:a -c:v libx264 -pix_fmt yuv420p -crf 20             -c:a aac -b:a 192k -shortest -movflags +faststart             "/tmp/test_clips/clip_${{ matrix.clip.id }}.mp4"
+          ls -lh "/tmp/test_clips/clip_${{ matrix.clip.id }}.mp4"
+
+      - name: Upload test clip
+        uses: actions/upload-artifact@v4
+        with:
+          name: test10s-clip-${{ matrix.clip.id }}
+          path: /tmp/test_clips/clip_${{ matrix.clip.id }}.mp4
+          retention-days: 7
+
+  test_10s_stitch:
+    needs: test_10s_render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Download all 4 test clips
+        uses: actions/download-artifact@v4
+        with:
+          pattern: test10s-clip-*
+          path: /tmp/all_test_clips
+          merge-multiple: true
+
+      - name: Concat into single 10-second 60 fps highlight reel
+        run: |
+          ls -1 /tmp/all_test_clips/clip_*.mp4 | sort | sed "s/^/file '/;s/$/'/" > /tmp/test_concat.txt
+          cat /tmp/test_concat.txt
+          mkdir -p project/renders
+          ffmpeg -y -loglevel error -f concat -safe 0 -i /tmp/test_concat.txt             -c:v libx264 -pix_fmt yuv420p -crf 20 -c:a aac -b:a 192k -ar 48000 -af "loudnorm=I=-15:TP=-1.5:LRA=11" -movflags +faststart             project/renders/test_10s_highlights_60fps.mp4
+          ls -lh project/renders/test_10s_highlights_60fps.mp4
+
+      - name: Upload 10s animated test video
+        uses: actions/upload-artifact@v4
+        with:
+          name: rift-lore-test-10s-highlights
+          path: project/renders/test_10s_highlights_60fps.mp4
           retention-days: 14
